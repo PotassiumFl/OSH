@@ -5,36 +5,53 @@
 #include <aarch64/intrinsic.h>
 #include <kernel/cpu.h>
 #include <common/rbtree.h>
+#include <common/sem.h>
+#include <common/string.h>
 
 extern bool panic_flag;
 
 extern void swtch(KernelContext *new_ctx, KernelContext **old_ctx);
 
+static SpinLock sched_lock;
+static ListNode runq;
+static Proc idleproc[NCPU];
+
+static void handoff_exit();
+
 void init_sched()
 {
-    // TODO: initialize the scheduler
-    // 1. initialize the resources (e.g. locks, semaphores)
-    // 2. initialize the scheduler info of each CPU
+    init_spinlock(&sched_lock);
+    init_list_node(&runq);
+    for (int i = 0; i < NCPU; i++) {
+        Proc *p = &idleproc[i];
+        memset(p, 0, sizeof(*p));
+        p->idle = true;
+        p->state = RUNNING;
+        init_list_node(&p->schinfo.runqueue);
+        cpus[i].sched.idle = p;
+        cpus[i].sched.current = p;
+        cpus[i].sched.to_post = NULL;
+    }
 }
 
 Proc *thisproc()
 {
-    // TODO: return the current process
+    return cpus[cpuid()].sched.current;
 }
 
 void init_schinfo(struct schinfo *p)
 {
-    // TODO: initialize your customized schinfo for every newly-created process
+    init_list_node(&p->runqueue);
 }
 
 void acquire_sched_lock()
 {
-    // TODO: acquire the sched_lock if need
+    acquire_spinlock(&sched_lock);
 }
 
 void release_sched_lock()
 {
-    // TODO: release the sched_lock if need
+    release_spinlock(&sched_lock);
 }
 
 bool is_zombie(Proc *p)
@@ -57,28 +74,52 @@ bool is_unused(Proc *p)
 
 bool activate_proc(Proc *p)
 {
-    // TODO:
-    // if the proc->state is RUNNING/RUNNABLE, do nothing
-    // if the proc->state if SLEEPING/UNUSED, set the process state to RUNNABLE and add it to the sched queue
-    // else: panic
+    bool ok = false;
+    acquire_sched_lock();
+    if (p->state == RUNNING || p->state == RUNNABLE) {
+        ok = false;
+    } else if (p->state == SLEEPING || p->state == UNUSED) {
+        p->state = RUNNABLE;
+        _insert_into_list(runq.prev, &p->schinfo.runqueue);
+        ok = true;
+    } else {
+        PANIC();
+    }
+    release_sched_lock();
+    return ok;
 }
 
 static void update_this_state(enum procstate new_state)
 {
-    // TODO: if you use template sched function, you should implement this routinue
-    // update the state of current process to new_state, and modify the sched queue if necessary
+    Proc *p = thisproc();
+    p->state = new_state;
+    if (p->idle)
+        return;
+    if (new_state == RUNNABLE)
+        _insert_into_list(runq.prev, &p->schinfo.runqueue);
 }
 
 static Proc *pick_next()
 {
-    // TODO: if using template sched function, you should implement this routinue
-    // choose the next process to run, and return idle if no runnable process
+    if (runq.next == &runq)
+        return cpus[cpuid()].sched.idle;
+    ListNode *node = runq.next;
+    _detach_from_list(node);
+    return container_of(node, Proc, schinfo.runqueue);
 }
 
 static void update_this_proc(Proc *p)
 {
-    // TODO: you should implement this routinue
-    // update thisproc to the choosen process
+    cpus[cpuid()].sched.current = p;
+}
+
+static void handoff_exit()
+{
+    Semaphore *sem = cpus[cpuid()].sched.to_post;
+    cpus[cpuid()].sched.to_post = NULL;
+    release_sched_lock();
+    if (sem)
+        post_sem(sem);
 }
 
 // A simple scheduler.
@@ -93,16 +134,19 @@ void sched(enum procstate new_state)
     update_this_proc(next);
     ASSERT(next->state == RUNNABLE);
     next->state = RUNNING;
+    if (new_state == ZOMBIE)
+        cpus[cpuid()].sched.to_post = &this->parent->childexit;
     if (next != this) {
         attach_pgdir(&next->pgdir);
         swtch(next->kcontext, &this->kcontext);
     }
-    release_sched_lock();
+    handoff_exit();
 }
 
+__attribute__((optimize("no-omit-frame-pointer")))
 u64 proc_entry(void (*entry)(u64), u64 arg)
 {
-    release_sched_lock();
+    handoff_exit();
     set_return_addr(entry);
     return arg;
 }

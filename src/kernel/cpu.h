@@ -6,7 +6,9 @@
 #define NCPU 4
 
 struct sched {
-    // TODO: customize your sched info
+    Proc *current;
+    Proc *idle;
+    Semaphore *to_post;
 };
 
 struct cpu {
