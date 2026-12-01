@@ -1,6 +1,8 @@
 #include <test/test.h>
 #include <common/rc.h>
+#include <common/string.h>
 #include <kernel/pt.h>
+#include <aarch64/mmu.h>
 #include <kernel/mem.h>
 #include <kernel/printk.h>
 #include <common/sem.h>
@@ -72,10 +74,12 @@ void user_proc_test()
         }
         ASSERT(p->pgdir.pt);
 
-        // TODO: setup the user context
-        // 1. set x0 = i
-        // 2. set elr = EXTMEM
-        // 3. set spsr = 0
+        p->ucontext = (UserContext *)((u64)p->kstack + PAGE_SIZE -
+                                      sizeof(UserContext));
+        memset(p->ucontext, 0, sizeof(UserContext));
+        p->ucontext->x0 = i;
+        p->ucontext->elr = EXTMEM;
+        p->ucontext->spsr = 0;
 
         pids[i] = start_proc(p, trap_return, 0);
         printk("pid[%d] = %d\n", i, pids[i]);

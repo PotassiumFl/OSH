@@ -6,11 +6,15 @@ void init_sched();
 void init_schinfo(struct schinfo *);
 
 bool activate_proc(Proc *);
+// Caller must already hold sched_lock. ZOMBIE / RUNNING / RUNNABLE are left unchanged.
+bool activate_proc_locked(Proc *);
 bool is_zombie(Proc *);
 bool is_unused(Proc *);
 void acquire_sched_lock();
 void release_sched_lock();
 void sched(enum procstate new_state);
+void init_sched_timer();
+bool poll_sched_tick();
 
 // MUST call lock_for_sched() before sched() !!!
 #define yield() (acquire_sched_lock(), sched(RUNNABLE))

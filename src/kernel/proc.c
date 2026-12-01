@@ -9,7 +9,27 @@
 
 Proc root_proc;
 
-static int next_pid = 0;
+#define PID_MAX 4096
+static u64 pidmap[PID_MAX / 64];
+
+static int alloc_pid()
+{
+    for (int i = 0; i < PID_MAX; i++) {
+        u64 bit = 1ull << (i % 64);
+        if ((pidmap[i / 64] & bit) == 0) {
+            pidmap[i / 64] |= bit;
+            return i + 1;
+        }
+    }
+    PANIC();
+}
+
+static void free_pid(int pid)
+{
+    int i = pid - 1;
+    ASSERT(i >= 0 && i < PID_MAX);
+    pidmap[i / 64] &= ~(1ull << (i % 64));
+}
 
 void kernel_entry();
 u64 proc_entry(void (*entry)(u64), u64 arg);
@@ -27,13 +47,14 @@ void init_proc(Proc *p)
 {
     memset(p, 0, sizeof(*p));
     acquire_sched_lock();
-    p->pid = ++next_pid;
+    p->pid = alloc_pid();
     release_sched_lock();
     p->kstack = kalloc_page();
     init_list_node(&p->children);
     init_list_node(&p->ptnode);
     init_sem(&p->childexit, 0);
     init_schinfo(&p->schinfo);
+    init_pgdir(&p->pgdir);
     p->state = UNUSED;
     p->parent = NULL;
     p->killed = false;
@@ -64,8 +85,11 @@ int start_proc(Proc *p, void (*entry)(u64), u64 arg)
     }
     release_sched_lock();
 
-    KernelContext *ctx =
-        (KernelContext *)((u64)p->kstack + PAGE_SIZE - sizeof(KernelContext));
+    KernelContext *ctx;
+    if (p->ucontext)
+        ctx = (KernelContext *)((u64)p->ucontext - sizeof(KernelContext));
+    else
+        ctx = (KernelContext *)((u64)p->kstack + PAGE_SIZE - sizeof(KernelContext));
     memset(ctx, 0, sizeof(*ctx));
     ctx->x0 = (u64)entry;
     ctx->x1 = arg;
@@ -90,6 +114,7 @@ int wait(int *exitcode)
                 int pid = child->pid;
                 int code = child->exitcode;
                 _detach_from_list(it);
+                free_pid(pid);
                 release_sched_lock();
                 kfree_page(child->kstack);
                 kfree(child);
@@ -132,14 +157,41 @@ NO_RETURN void exit(int code)
     for (int i = 0; i < nzombie; i++)
         post_sem(&root_proc.childexit);
 
+    struct pgdir empty;
+    init_pgdir(&empty);
+    attach_pgdir(&empty);
+    free_pgdir(&this->pgdir);
+
     acquire_sched_lock();
     sched(ZOMBIE);
     PANIC(); // prevent the warning of 'no_return function returns'
 }
 
+static Proc *find_proc(Proc *proc, int pid)
+{
+    if (proc->pid == pid && proc->state != UNUSED)
+        return proc;
+    ListNode *it = proc->children.next;
+    while (it != &proc->children) {
+        Proc *child = container_of(it, Proc, ptnode);
+        Proc *found = find_proc(child, pid);
+        if (found)
+            return found;
+        it = it->next;
+    }
+    return NULL;
+}
+
 int kill(int pid)
 {
-    // TODO:
-    // Set the killed flag of the proc to true and return 0.
-    // Return -1 if the pid is invalid (proc not found).
+    acquire_sched_lock();
+    Proc *proc = find_proc(&root_proc, pid);
+    if (proc == NULL) {
+        release_sched_lock();
+        return -1;
+    }
+    proc->killed = true;
+    activate_proc_locked(proc);
+    release_sched_lock();
+    return 0;
 }

@@ -72,19 +72,19 @@ bool is_unused(Proc *p)
     return r;
 }
 
+bool activate_proc_locked(Proc *p)
+{
+    if (p->state != SLEEPING && p->state != UNUSED)
+        return false;
+    p->state = RUNNABLE;
+    _insert_into_list(runq.prev, &p->schinfo.runqueue);
+    return true;
+}
+
 bool activate_proc(Proc *p)
 {
-    bool ok = false;
     acquire_sched_lock();
-    if (p->state == RUNNING || p->state == RUNNABLE) {
-        ok = false;
-    } else if (p->state == SLEEPING || p->state == UNUSED) {
-        p->state = RUNNABLE;
-        _insert_into_list(runq.prev, &p->schinfo.runqueue);
-        ok = true;
-    } else {
-        PANIC();
-    }
+    bool ok = activate_proc_locked(p);
     release_sched_lock();
     return ok;
 }
@@ -122,12 +122,47 @@ static void handoff_exit()
         post_sem(sem);
 }
 
+#define SCHED_SLICE_MS 2
+
+static bool need_sched[NCPU];
+static struct timer sched_timer[NCPU];
+
+static void sched_tick(struct timer *timer)
+{
+    need_sched[cpuid()] = true;
+    set_cpu_timer(timer);
+}
+
+void init_sched_timer()
+{
+    struct timer *timer = &sched_timer[cpuid()];
+    timer->elapse = SCHED_SLICE_MS;
+    timer->handler = sched_tick;
+    set_cpu_timer(timer);
+}
+
+bool poll_sched_tick()
+{
+    usize id = cpuid();
+    if (!need_sched[id])
+        return false;
+    need_sched[id] = false;
+    return true;
+}
+
 // A simple scheduler.
 // You are allowed to replace it with whatever you like.
 // call with sched_lock
 void sched(enum procstate new_state)
 {
     auto this = thisproc();
+    // A killed process must return to user mode and exit. Sleeping here would
+    // leave it unable to observe the flag. Releasing the lock is required
+    // because every caller acquired it before sched.
+    if (this->killed && new_state != ZOMBIE) {
+        release_sched_lock();
+        return;
+    }
     ASSERT(this->state == RUNNING);
     update_this_state(new_state);
     auto next = pick_next();
