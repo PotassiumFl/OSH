@@ -15,10 +15,12 @@ void *syscall_table[NR_SYSCALL] = {
 
 void syscall_entry(UserContext *context)
 {
-    // TODO
-    // Invoke syscall_table[id] with args and set the return value.
-    // id is stored in x8. args are stored in x0-x5. return value is stored in x0.
-    // be sure to check the range of id. if id >= NR_SYSCALL, panic.
+    u64 id = context->x8;
+    if (id >= NR_SYSCALL || syscall_table[id] == NULL)
+        PANIC();
+    u64 (*func)(u64, u64, u64, u64, u64, u64) = syscall_table[id];
+    context->x0 = func(context->x0, context->x1, context->x2, context->x3,
+                       context->x4, context->x5);
 }
 
 #pragma GCC diagnostic pop
