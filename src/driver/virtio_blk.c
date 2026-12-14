@@ -115,7 +115,15 @@ int virtio_blk_rw(Buf *b)
     arch_fence();
 
     /* LAB 4 TODO 1 BEGIN */
-    
+    // Drop disk.lk before sleeping so the interrupt handler can take it.
+    // wait_sem may return false when the sleep is broken; only done means
+    // the device has finished with the on-stack header and the buffer.
+    disk.virtq.info[d0].done = 0;
+    while (!disk.virtq.info[d0].done) {
+        release_spinlock(&disk.lk);
+        wait_sem(&b->sem);
+        acquire_spinlock(&disk.lk);
+    }
     /* LAB 4 TODO 1 END */
 
     disk.virtq.info[d0].done = 0;
@@ -139,7 +147,10 @@ static void virtio_blk_intr()
         }
 
         /* LAB 4 TODO 2 BEGIN */
-    
+        /* data is an array, so container_of's pointer type does not match. */
+        Buf *req = (Buf *)(disk.virtq.info[d0].buf - offset_of(Buf, data));
+        disk.virtq.info[d0].done = 1;
+        post_sem(&req->sem);
         /* LAB 4 TODO 2 END */
 
         disk.virtq.info[d0].buf = NULL;
